@@ -1,0 +1,1708 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Хрущовка, 3:00 — рушій ray casting</title>
+<style>
+  :root {
+    --bg: #0e0d0b; --panel: #171512; --line: #2c2823; --text: #e9e2d0; --muted: #9b927f;
+    --accent: #e8b13c; --green: #2f6f62;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace; }
+  header { display: flex; align-items: baseline; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
+  header h1 span { color: var(--accent); }
+  header p { margin: 0; color: var(--muted); font-size: 12px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; padding: 16px 18px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  .view { position: relative; background: #000; border: 1px solid var(--line); aspect-ratio: 16 / 10; overflow: hidden; }
+  #screen { width: 100%; height: 100%; display: block; image-rendering: pixelated; cursor: crosshair; }
+  .hud { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: space-between; gap: 10px;
+    padding: 8px 12px; pointer-events: none; font-size: 13px; text-shadow: 0 1px 2px #000, 0 0 6px #000; }
+  .hud .right { text-align: right; }
+  #hudFps { color: var(--muted); font-size: 11px; }
+  #hudKeys { color: var(--accent); font-weight: 700; }
+  #toast { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%) translateY(8px); opacity: 0;
+    background: rgba(10,9,8,.82); border: 1px solid var(--line); padding: 6px 12px; transition: .25s; pointer-events: none;
+    white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; }
+  #toast.show { opacity: 1; transform: translateX(-50%); }
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+    background: radial-gradient(ellipse at center, rgba(14,13,11,.55), rgba(14,13,11,.92)); }
+  .overlay[hidden] { display: none; }
+  .overlay h2 { margin: 0 0 6px; font-size: 26px; }
+  .overlay p { margin: 4px 0; color: var(--muted); }
+  button { font: inherit; background: var(--accent); color: #1a1408; border: 0; padding: 8px 16px; cursor: pointer; font-weight: 700; }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 400; padding: 5px 10px; }
+  button:hover { filter: brightness(1.1); }
+
+  aside { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); padding: 10px 12px; }
+  .card h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  #minimap { width: 100%; height: auto; display: block; }
+  label { display: flex; align-items: center; gap: 8px; margin: 3px 0; cursor: pointer; }
+  label.row { justify-content: space-between; }
+  input[type=range] { width: 130px; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); }
+  select, textarea { font: inherit; background: #0b0a09; color: var(--text); border: 1px solid var(--line); width: 100%; padding: 4px; }
+  textarea { height: 170px; font-size: 11px; line-height: 1.15; resize: vertical; white-space: pre; }
+  .small { font-size: 11px; color: var(--muted); }
+  #mapError { color: #ff7b6b; font-size: 12px; min-height: 1em; }
+  .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+  kbd { border: 1px solid var(--line); padding: 0 4px; font-size: 11px; }
+  #controlsHint b { color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Хрущовка, <span>3:00</span></h1>
+  <p>Рушій ray casting у стилі Wolfenstein 3D · TypeScript + canvas · жодних 3D-бібліотек: лише 2D-мапа і по одному променю на колонку екрана</p>
+</header>
+<main>
+  <section>
+    <div class="view">
+      <canvas id="screen" width="480" height="300"></canvas>
+      <div class="hud">
+        <div><div id="hudLevel"></div><div id="hudKeys"></div></div>
+        <div class="right"><div id="hudTime">0:00</div><div id="hudFps"></div></div>
+      </div>
+      <div id="toast"></div>
+      <div class="overlay" id="start">
+        <div>
+          <h2>Третя ночі. Ліфт не працює без ключів.</h2>
+          <p>Збери всі ключі на поверсі й доїдь ліфтом до наступного рівня.</p>
+          <p class="small" style="margin:10px 0 14px">Клік по екрану захоплює мишу (Esc — відпустити)</p>
+          <button id="startBtn">Увійти в під'їзд</button>
+        </div>
+      </div>
+      <div class="overlay" id="win" hidden>
+        <div>
+          <h2>Ти вдома 🏠</h2>
+          <p>Час: <b id="winTime"></b></p>
+          <p style="margin-top:14px"><button id="againBtn">Ще раз</button></p>
+        </div>
+      </div>
+    </div>
+    <p class="small" id="controlsHint" style="margin:8px 2px"></p>
+    <p class="small" style="margin:0 2px">
+      <kbd>Shift</kbd> біг · <kbd>F</kbd> риб'яче око · <kbd>T</kbd> текстури · <kbd>G</kbd> підлога/стеля ·
+      <kbd>H</kbd> затемнення · <kbd>M</kbd> промені на мапі · <kbd>R</kbd> рестарт рівня
+    </p>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h3>Мінімапа</h3>
+      <canvas id="minimap" width="300" height="300"></canvas>
+    </div>
+    <div class="card">
+      <h3>Налаштування</h3>
+      <label class="row">Роздільність <select id="resolution" style="width:auto"></select></label>
+      <label class="row">Поле зору <span><input type="range" id="fov" step="1"> <span id="fovVal"></span></span></label>
+      <label class="row">Швидкість <span><input type="range" id="speed" min="1" max="5" step="0.1"> <span id="speedVal"></span></span></label>
+      <label><input type="checkbox" id="fishEyeCorrection"> Корекція риб'ячого ока</label>
+      <label><input type="checkbox" id="shading"> Затемнення з відстанню</label>
+      <label><input type="checkbox" id="textures"> Текстури стін</label>
+      <label><input type="checkbox" id="floorCasting"> Текстури підлоги й стелі</label>
+      <label><input type="checkbox" id="sprites"> Спрайти</label>
+      <label><input type="checkbox" id="headBob"> Похитування камери</label>
+      <label><input type="checkbox" id="minimapRays"> Промені на мінімапі</label>
+      <label><input type="checkbox" id="classicControls"> Класичне керування (A/D — поворот)</label>
+      <label><input type="checkbox" id="sound"> Звук</label>
+    </div>
+    <div class="card">
+      <h3>Рівні та мапи</h3>
+      <select id="levelSelect"></select>
+      <p class="small" style="margin:8px 0 4px">Текст поточної мапи — правте й запускайте:</p>
+      <textarea id="mapText" spellcheck="false"></textarea>
+      <div id="mapError"></div>
+      <div class="btns">
+        <button class="ghost" id="runMap">▶ Запустити</button>
+        <label class="ghost" style="border:1px solid var(--line);padding:5px 10px;margin:0">
+          Файл .txt<input type="file" id="mapFile" accept=".txt,text/plain" hidden></label>
+        <button class="ghost" id="downloadMap">⤓ Зберегти</button>
+      </div>
+      <p class="small" style="margin:8px 0 0">
+        <b>1</b> фарба · <b>2</b> цегла · <b>3</b> кахель · <b>4</b> бетон · <b>5</b> скриньки · <b>6</b> вікно ·
+        <b>D</b> двері · <b>X</b> ліфт · <b>^ &gt; v &lt;</b> старт · <b>k</b> ключ · <b>l</b> лампа · <b>f</b> фікус · <b>c</b> кіт
+      </p>
+    </div>
+  </aside>
+</main>
+<script>
+"use strict";
+(() => {
+// ---- settings.ts ----
+// Налаштування, які можна міняти «на льоту» з панелі або гарячими клавішами.
+const RESOLUTIONS = [
+    [320, 200], [480, 300], [640, 400], [800, 500],
+];
+function defaultSettings() {
+    return {
+        width: 480, height: 300,
+        fovDeg: 66,
+        fishEyeCorrection: true,
+        shading: true,
+        textures: true,
+        floorCasting: true,
+        sprites: true,
+        headBob: true,
+        minimapRays: true,
+        classicControls: false,
+        sound: true,
+        moveSpeed: 2.6,
+        mouseSensitivity: 0.0025,
+    };
+}
+/** FOV обмежуємо: на 180° tan(FOV/2) → ∞ і проєкція ламається; на дуже малих — «підзорна труба». */
+const FOV_MIN = 30;
+const FOV_MAX = 120;
+
+// ---- map.ts ----
+// GameMap — 2D-сітка клітинок + завантаження з тексту.
+// Жодного DOM тут немає: модуль можна тестувати в Node.
+/** Коди клітинок у сітці. 0 — порожньо, 1..6 — стіни різних типів. */
+const CELL_EMPTY = 0;
+const WALL_TYPES = 6; // '1'..'6'
+const CELL_DOOR = 10; // 'D' — двері, що відсуваються по E
+const CELL_EXIT = 11; // 'X' — ліфт: вихід з рівня, потрібні всі ключі
+/** Символи спрайтів у текстовому форматі мапи. */
+const SPRITE_CHARS = {
+    k: "key",
+    l: "lamp",
+    f: "ficus",
+    c: "cat",
+};
+/** Символи старту гравця: напрямок погляду (кут у радіанах; y росте вниз). */
+const START_CHARS = {
+    ">": 0,
+    "v": Math.PI / 2,
+    "<": Math.PI,
+    "^": -Math.PI / 2,
+};
+class MapError extends Error {
+}
+class GameMap {
+    width;
+    height;
+    name;
+    /** Тип клітинки, індекс = y * width + x. */
+    cells;
+    /** Наскільки відчинені двері (0 — зачинені, 1 — повністю відсунуті). */
+    doorOpen;
+    /** Куди рухаються двері: 1 — відчиняються, 0 — зачиняються. */
+    doorTarget;
+    sprites;
+    startX;
+    startY;
+    startAngle;
+    /** Скільки ключів треба зібрати, щоб поїхав ліфт. */
+    keyCount;
+    constructor(name, rows) {
+        this.name = name;
+        this.height = rows.length;
+        this.width = rows.reduce((m, r) => Math.max(m, r.length), 0);
+        if (this.width === 0 || this.height === 0)
+            throw new MapError("Мапа порожня.");
+        const n = this.width * this.height;
+        this.cells = new Uint8Array(n);
+        this.doorOpen = new Float32Array(n);
+        this.doorTarget = new Float32Array(n);
+        this.sprites = [];
+        let sx = -1, sy = -1, sa = 0;
+        for (let y = 0; y < this.height; y++) {
+            const row = rows[y];
+            for (let x = 0; x < this.width; x++) {
+                // Короткі рядки доповнюємо стіною — мапа завжди прямокутна.
+                const ch = x < row.length ? row[x] : "1";
+                const i = y * this.width + x;
+                if (ch >= "1" && ch <= String(WALL_TYPES))
+                    this.cells[i] = ch.charCodeAt(0) - 48;
+                else if (ch === "#")
+                    this.cells[i] = 1;
+                else if (ch === "D")
+                    this.cells[i] = CELL_DOOR;
+                else if (ch === "X")
+                    this.cells[i] = CELL_EXIT;
+                else {
+                    this.cells[i] = CELL_EMPTY;
+                    if (ch in START_CHARS) {
+                        sx = x;
+                        sy = y;
+                        sa = START_CHARS[ch];
+                    }
+                    else if (ch in SPRITE_CHARS)
+                        this.sprites.push({ kind: SPRITE_CHARS[ch], x: x + 0.5, y: y + 0.5 });
+                    else if (ch !== "." && ch !== "0" && ch !== " ")
+                        throw new MapError(`Невідомий символ «${ch}» у рядку ${y + 1}, колонка ${x + 1}.`);
+                }
+            }
+        }
+        // Гравця не поставили або поставили в стіну — шукаємо найближчу порожню клітинку.
+        if (sx < 0 || this.isSolidCell(sx, sy)) {
+            const free = this.nearestEmpty(Math.max(sx, 0), Math.max(sy, 0));
+            if (!free)
+                throw new MapError("На мапі немає жодної порожньої клітинки — гравцю ніде стати.");
+            [sx, sy] = free;
+        }
+        this.startX = sx + 0.5;
+        this.startY = sy + 0.5;
+        this.startAngle = sa;
+        this.keyCount = this.sprites.filter((s) => s.kind === "key").length;
+    }
+    /** Текстовий формат: рядки з «;» — коментарі, «name: …» — назва рівня. */
+    static parse(text, fallbackName = "Власна мапа") {
+        let name = fallbackName;
+        const rows = [];
+        for (const raw of text.replace(/\r/g, "").split("\n")) {
+            const line = raw.replace(/\s+$/, "");
+            if (line.startsWith(";"))
+                continue;
+            const m = /^name:\s*(.+)$/i.exec(line);
+            if (m) {
+                name = m[1].trim();
+                continue;
+            }
+            if (line.length === 0) {
+                if (rows.length)
+                    rows.push("");
+                continue;
+            }
+            rows.push(line);
+        }
+        while (rows.length && rows[rows.length - 1] === "")
+            rows.pop();
+        return new GameMap(name, rows);
+    }
+    inBounds(x, y) {
+        return x >= 0 && y >= 0 && x < this.width && y < this.height;
+    }
+    /** Тип клітинки; усе за межами мапи вважаємо бетонною стіною (тип 4). */
+    get(x, y) {
+        if (!this.inBounds(x, y))
+            return 4;
+        return this.cells[y * this.width + x];
+    }
+    /** Чи блокує клітинка рух. Двері — тверді, доки не відчинились майже повністю. */
+    isSolidCell(x, y) {
+        const c = this.get(x, y);
+        if (c === CELL_EMPTY)
+            return false;
+        if (c === CELL_DOOR)
+            return this.doorOpen[y * this.width + x] < 0.95;
+        return true;
+    }
+    /** Анімація дверей: рухаємо doorOpen до doorTarget зі швидкістю speed (частка за секунду). */
+    updateDoors(dt, speed = 1.6) {
+        for (let i = 0; i < this.cells.length; i++) {
+            if (this.cells[i] !== CELL_DOOR)
+                continue;
+            const cur = this.doorOpen[i], target = this.doorTarget[i];
+            if (cur === target)
+                continue;
+            const step = speed * dt;
+            this.doorOpen[i] = cur < target ? Math.min(target, cur + step) : Math.max(target, cur - step);
+        }
+    }
+    nearestEmpty(x0, y0) {
+        // BFS від заданої клітинки — перша порожня і є найближчою.
+        const seen = new Uint8Array(this.width * this.height);
+        const qx = [Math.min(x0, this.width - 1)];
+        const qy = [Math.min(y0, this.height - 1)];
+        seen[qy[0] * this.width + qx[0]] = 1;
+        for (let h = 0; h < qx.length; h++) {
+            const x = qx[h], y = qy[h];
+            if (this.get(x, y) === CELL_EMPTY)
+                return [x, y];
+            for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+                const nx = x + dx, ny = y + dy;
+                if (!this.inBounds(nx, ny) || seen[ny * this.width + nx])
+                    continue;
+                seen[ny * this.width + nx] = 1;
+                qx.push(nx);
+                qy.push(ny);
+            }
+        }
+        return null;
+    }
+}
+
+// ---- raycaster.ts ----
+// Raycaster — чиста математика: пустити промінь, знайти стіну, повернути інфо про влучання.
+// Нічого не малює і нічого не алокує в гарячому циклі: результат пишеться в переданий RayHit.
+
+function makeRayHit() {
+    return { dist: 0, side: 0, cell: 0, wallX: 0, mapX: 0, mapY: 0, hitX: 0, hitY: 0 };
+}
+/**
+ * DDA (Digital Differential Analyzer): промінь стрибає від лінії сітки до лінії сітки,
+ * тому перевіряє рівно ті клітинки, які перетинає, — швидко й без «пропусків» на кутах.
+ *
+ * deltaX — яку відстань уздовж променя треба пройти, щоб перетнути одну клітинку по x;
+ * sideX  — відстань від старту до найближчої вертикальної лінії сітки.
+ * На кожному кроці йдемо туди, де лінія ближча.
+ */
+function castRay(map, px, py, angle, out, maxDist = 64) {
+    const dirX = Math.cos(angle);
+    const dirY = Math.sin(angle);
+    let mapX = Math.floor(px);
+    let mapY = Math.floor(py);
+    // Промінь строго вздовж осі: 1/0 = нескінченність, лінію цієї осі він ніколи не перетне.
+    const deltaX = dirX === 0 ? 1e30 : Math.abs(1 / dirX);
+    const deltaY = dirY === 0 ? 1e30 : Math.abs(1 / dirY);
+    const stepX = dirX < 0 ? -1 : 1;
+    const stepY = dirY < 0 ? -1 : 1;
+    let sideX = dirX < 0 ? (px - mapX) * deltaX : (mapX + 1 - px) * deltaX;
+    let sideY = dirY < 0 ? (py - mapY) * deltaY : (mapY + 1 - py) * deltaY;
+    // Обмеження кроків захищає від нескінченного циклу на відкритих/битих мапах.
+    const maxSteps = (map.width + map.height) * 2 + 8;
+    for (let step = 0; step < maxSteps; step++) {
+        let dist, side;
+        if (sideX < sideY) {
+            dist = sideX;
+            sideX += deltaX;
+            mapX += stepX;
+            side = 0;
+        }
+        else {
+            dist = sideY;
+            sideY += deltaY;
+            mapY += stepY;
+            side = 1;
+        }
+        if (dist > maxDist)
+            break;
+        const cell = map.get(mapX, mapY);
+        if (cell === CELL_EMPTY)
+            continue;
+        const hitX = px + dirX * dist;
+        const hitY = py + dirY * dist;
+        // Координата влучання вздовж грані, у світових осях (однакова з обох боків стіни).
+        let wallX = side === 0 ? hitY - Math.floor(hitY) : hitX - Math.floor(hitX);
+        if (cell === CELL_DOOR) {
+            // Двері відсуваються вбік: відчинена частина [0, open) — прозора, промінь летить далі.
+            // Перевіряємо до віддзеркалення, щоб двері з обох боків їхали в один і той самий бік.
+            const open = map.doorOpen[mapY * map.width + mapX];
+            if (wallX < open)
+                continue;
+            wallX -= open; // текстура «їде» разом з дверима
+        }
+        // Віддзеркалюємо, щоб текстура на всіх гранях читалась зліва направо, а не навпаки.
+        if ((side === 0 && dirX < 0) || (side === 1 && dirY > 0))
+            wallX = 1 - wallX;
+        out.dist = dist;
+        out.side = side;
+        out.cell = cell;
+        out.wallX = wallX;
+        out.mapX = mapX;
+        out.mapY = mapY;
+        out.hitX = hitX;
+        out.hitY = hitY;
+        return true;
+    }
+    // Нічого не знайшли в межах maxDist — повертаємо «стіну на горизонті».
+    out.dist = maxDist;
+    out.side = 0;
+    out.cell = 4;
+    out.wallX = 0;
+    out.mapX = mapX;
+    out.mapY = mapY;
+    out.hitX = px + dirX * maxDist;
+    out.hitY = py + dirY * maxDist;
+    return false;
+}
+/**
+ * Кут променя для колонки екрана. Беремо atan, а не лінійний розподіл кутів:
+ * так колонки відповідають рівномірним крокам по плоскому екрану, і прямі стіни лишаються прямими.
+ * (Формула з лаби `playerAngle + (i/N - 0.5)·FOV` — це наближення; для FOV ≤ 60° різниця мала.)
+ */
+function columnAngleOffset(col, columns, fov) {
+    const screenX = ((col + 0.5) / columns - 0.5) * 2; // -1..1
+    return Math.atan(screenX * Math.tan(fov / 2));
+}
+/** Корекція риб'ячого ока: евклідову відстань проектуємо на напрямок погляду. */
+function perpendicularDistance(dist, rayAngle, playerAngle) {
+    return dist * Math.cos(rayAngle - playerAngle);
+}
+
+// ---- player.ts ----
+// Player — позиція, кут, рух з delta time і колізії з ковзанням уздовж стін.
+class Player {
+    x;
+    y;
+    angle;
+    /** Радіус «тіла»: не даємо камері підійти до стіни впритул, інакше стіна заповнює екран і мерехтить. */
+    radius = 0.22;
+    moveSpeed = 2.6; // клітинок за секунду
+    turnSpeed = 2.4; // радіан за секунду
+    /** Наскільки реально зрушили за останній кадр — для звуку кроків і похитування камери. */
+    lastMoved = 0;
+    constructor(x, y, angle) {
+        this.x = x;
+        this.y = y;
+        this.angle = angle;
+    }
+    rotate(delta) {
+        this.angle += delta;
+        // Тримаємо кут у [-π, π], щоб він не ріс нескінченно.
+        if (this.angle > Math.PI)
+            this.angle -= Math.PI * 2;
+        else if (this.angle < -Math.PI)
+            this.angle += Math.PI * 2;
+    }
+    update(dt, intent, map, blockers) {
+        this.rotate(intent.turn * this.turnSpeed * dt);
+        const cos = Math.cos(this.angle), sin = Math.sin(this.angle);
+        // Вектор «вперед» = (cos, sin), «вправо» = (-sin, cos) (вісь y спрямована вниз).
+        let mx = cos * intent.forward - sin * intent.strafe;
+        let my = sin * intent.forward + cos * intent.strafe;
+        const len = Math.hypot(mx, my);
+        if (len > 1) {
+            mx /= len;
+            my /= len;
+        } // по діагоналі не швидше, ніж прямо
+        const speed = this.moveSpeed * (intent.run ? 1.7 : 1) * dt;
+        const ox = this.x, oy = this.y;
+        // Осі окремо: якщо рух по x врізається в стіну, рух по y все одно проходить —
+        // саме так гравець «ковзає» вздовж стіни, а не зупиняється намертво.
+        const nx = this.x + mx * speed;
+        if (this.canStand(nx, this.y, map, blockers))
+            this.x = nx;
+        const ny = this.y + my * speed;
+        if (this.canStand(this.x, ny, map, blockers))
+            this.y = ny;
+        this.lastMoved = Math.hypot(this.x - ox, this.y - oy);
+    }
+    /** Перевіряємо ДО руху: чи вміщається коло гравця в точці (x, y). */
+    canStand(x, y, map, blockers) {
+        const r = this.radius;
+        // Чотири кути квадрата навколо гравця — достатньо, бо радіус < половини клітинки.
+        if (map.isSolidCell(Math.floor(x - r), Math.floor(y - r)))
+            return false;
+        if (map.isSolidCell(Math.floor(x + r), Math.floor(y - r)))
+            return false;
+        if (map.isSolidCell(Math.floor(x - r), Math.floor(y + r)))
+            return false;
+        if (map.isSolidCell(Math.floor(x + r), Math.floor(y + r)))
+            return false;
+        for (const b of blockers) {
+            if (!b.active)
+                continue;
+            const dx = x - b.x, dy = y - b.y, rr = r + b.r;
+            if (dx * dx + dy * dy < rr * rr) {
+                // Дозволяємо рух, який віддаляє від перешкоди, — щоб не застрягнути, якщо вже в ній.
+                const cur = (this.x - b.x) ** 2 + (this.y - b.y) ** 2;
+                if (dx * dx + dy * dy < cur)
+                    return false;
+            }
+        }
+        return true;
+    }
+    /** Чи перекриває гравець клітинку (щоб не зачинити двері в себе на голові). */
+    overlapsCell(cx, cy) {
+        const r = this.radius;
+        return this.x + r > cx && this.x - r < cx + 1 && this.y + r > cy && this.y - r < cy + 1;
+    }
+}
+
+// ---- sprites.ts ----
+// Спрайти-«білборди»: плоскі картинки, які завжди повернуті до камери.
+const SPRITE_DEFS = {
+    key: { scale: 0.32, zBottom: 0.18, emissive: false, blockRadius: 0 },
+    lamp: { scale: 0.5, zBottom: 0.5, emissive: true, blockRadius: 0 },
+    ficus: { scale: 0.75, zBottom: 0, emissive: false, blockRadius: 0.28 },
+    cat: { scale: 0.42, zBottom: 0, emissive: false, blockRadius: 0.18 },
+};
+function spawnSprites(spawns) {
+    return spawns.map((s, i) => ({ kind: s.kind, x: s.x, y: s.y, alive: true, dist2: 0, phase: i * 1.7 }));
+}
+
+// ---- textures.ts ----
+// Процедурні текстури 64×64: малюємо Canvas 2D-примітивами один раз на старті,
+// потім читаємо пікселі в Uint32Array — рендерер працює лише з масивами чисел.
+// Жодних файлів-картинок: увесь «арт» — це код нижче.
+const TEX = 64;
+/** Детермінований генератор випадкових чисел — текстури однакові при кожному запуску. */
+function rng(seed) {
+    let s = seed >>> 0;
+    return () => {
+        s = (s + 0x6d2b79f5) >>> 0;
+        let t = s;
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+}
+function make(draw, seed) {
+    const c = document.createElement("canvas");
+    c.width = TEX;
+    c.height = TEX;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    g.imageSmoothingEnabled = false;
+    draw(g, rng(seed));
+    const img = g.getImageData(0, 0, TEX, TEX);
+    const data = new Uint32Array(img.data.buffer.slice(0));
+    let r = 0, gg = 0, b = 0, n = 0;
+    for (let i = 0; i < data.length; i++) {
+        const p = data[i];
+        if ((p >>> 24) < 128)
+            continue;
+        r += p & 255;
+        gg += (p >> 8) & 255;
+        b += (p >> 16) & 255;
+        n++;
+    }
+    n = Math.max(n, 1);
+    const flat = (0xff << 24) | (Math.round(b / n) << 16) | (Math.round(gg / n) << 8) | Math.round(r / n);
+    return { data, flat: flat >>> 0 };
+}
+/** Дрібний шум поверх: робить пласкі заливки схожими на матеріал. */
+function noise(g, rnd, x, y, w, h, amount, count) {
+    for (let i = 0; i < count; i++) {
+        const v = rnd() < 0.5 ? 0 : 255;
+        g.fillStyle = `rgba(${v},${v},${v},${amount * rnd()})`;
+        g.fillRect(x + Math.floor(rnd() * w), y + Math.floor(rnd() * h), 1, 1);
+    }
+}
+// ---------- стіни ----------
+/** 1 — класичний під'їзд: знизу олійна фарба, зверху побілка, між ними смуга. */
+function paintedWall(g, rnd) {
+    g.fillStyle = "#d8d2bd";
+    g.fillRect(0, 0, TEX, 26);
+    noise(g, rnd, 0, 0, TEX, 26, 0.18, 260);
+    g.fillStyle = "#2f6f62";
+    g.fillRect(0, 26, TEX, 38);
+    // відблиск олійної фарби
+    const grad = g.createLinearGradient(0, 26, 0, 64);
+    grad.addColorStop(0, "rgba(255,255,255,0.10)");
+    grad.addColorStop(1, "rgba(0,0,0,0.18)");
+    g.fillStyle = grad;
+    g.fillRect(0, 26, TEX, 38);
+    noise(g, rnd, 0, 26, TEX, 38, 0.12, 300);
+    g.fillStyle = "#1d4a40";
+    g.fillRect(0, 25, TEX, 2);
+    // подряпини та облуплена фарба
+    for (let i = 0; i < 5; i++) {
+        const x = Math.floor(rnd() * 60), y = 30 + Math.floor(rnd() * 30);
+        g.fillStyle = "rgba(200,195,175,0.7)";
+        g.fillRect(x, y, 1 + Math.floor(rnd() * 4), 1 + Math.floor(rnd() * 2));
+    }
+    g.strokeStyle = "rgba(20,30,28,0.5)";
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(10, 40);
+    g.lineTo(18, 44);
+    g.lineTo(14, 49);
+    g.stroke();
+}
+/** 2 — червона цегла. */
+function brick(g, rnd) {
+    g.fillStyle = "#6e6259";
+    g.fillRect(0, 0, TEX, TEX);
+    for (let row = 0; row < 8; row++) {
+        const off = row % 2 ? 8 : 0;
+        for (let col = -1; col < 4; col++) {
+            const x = col * 16 + off, y = row * 8;
+            const k = 0.8 + rnd() * 0.35;
+            g.fillStyle = `rgb(${Math.round(150 * k)},${Math.round(62 * k)},${Math.round(44 * k)})`;
+            g.fillRect(x + 1, y + 1, 14, 6);
+        }
+    }
+    noise(g, rnd, 0, 0, TEX, TEX, 0.25, 500);
+}
+/** 3 — кахель, як у старих ванних і на першому поверсі. */
+function tile(g, rnd) {
+    g.fillStyle = "#8a9a9c";
+    g.fillRect(0, 0, TEX, TEX);
+    for (let y = 0; y < 8; y++)
+        for (let x = 0; x < 8; x++) {
+            const blue = (x + y * 3) % 7 === 0;
+            const k = 0.92 + rnd() * 0.08;
+            g.fillStyle = blue ? `rgb(${Math.round(70 * k)},${Math.round(120 * k)},${Math.round(160 * k)})`
+                : `rgb(${Math.round(222 * k)},${Math.round(228 * k)},${Math.round(224 * k)})`;
+            g.fillRect(x * 8 + 1, y * 8 + 1, 7, 7);
+            g.fillStyle = "rgba(255,255,255,0.35)";
+            g.fillRect(x * 8 + 1, y * 8 + 1, 7, 1);
+        }
+    // кілька відбитих плиток
+    for (let i = 0; i < 3; i++) {
+        const x = Math.floor(rnd() * 8) * 8, y = Math.floor(rnd() * 8) * 8;
+        g.fillStyle = "#7b7468";
+        g.fillRect(x + 2, y + 3, 4, 3);
+    }
+}
+/** 4 — бетонна панель зі швами і патьоками. */
+function concrete(g, rnd) {
+    g.fillStyle = "#83807a";
+    g.fillRect(0, 0, TEX, TEX);
+    noise(g, rnd, 0, 0, TEX, TEX, 0.3, 1200);
+    g.fillStyle = "#5c5a55";
+    g.fillRect(0, 0, TEX, 1);
+    g.fillRect(0, 0, 1, TEX);
+    for (let i = 0; i < 4; i++) {
+        const x = Math.floor(rnd() * 60);
+        const grad = g.createLinearGradient(0, 0, 0, 64);
+        grad.addColorStop(0, "rgba(60,50,40,0.35)");
+        grad.addColorStop(1, "rgba(60,50,40,0)");
+        g.fillStyle = grad;
+        g.fillRect(x, 1, 2 + Math.floor(rnd() * 3), 20 + rnd() * 40);
+    }
+}
+/** 5 — поштові скриньки з номерами квартир. */
+function mailboxes(g, rnd) {
+    paintedWall(g, rnd);
+    g.fillStyle = "#3b4a5a";
+    g.fillRect(6, 14, 52, 38);
+    let n = 37;
+    for (let r = 0; r < 3; r++)
+        for (let c = 0; c < 4; c++) {
+            const x = 8 + c * 12.5, y = 16 + r * 12;
+            g.fillStyle = (r + c) % 3 === 0 ? "#5d7590" : "#55697f";
+            g.fillRect(x, y, 11, 10);
+            g.fillStyle = "#1a222b";
+            g.fillRect(x + 2, y + 2, 7, 2);
+            g.fillStyle = "#e8e0c0";
+            g.font = "bold 5px monospace";
+            g.fillText(String(n++), x + 2, y + 9);
+        }
+}
+/** 6 — вікно на сходовому прольоті: ніч і сусідній будинок. */
+function windowWall(g, rnd) {
+    paintedWall(g, rnd);
+    g.fillStyle = "#e9e4d4";
+    g.fillRect(10, 6, 44, 40);
+    g.fillStyle = "#0c1328";
+    g.fillRect(13, 9, 38, 34);
+    // будинок навпроти з кількома світлими вікнами
+    g.fillStyle = "#1b2238";
+    g.fillRect(13, 22, 38, 21);
+    for (let y = 0; y < 3; y++)
+        for (let x = 0; x < 6; x++) {
+            g.fillStyle = rnd() < 0.3 ? "#e8c46a" : "#252c44";
+            g.fillRect(15 + x * 6, 24 + y * 6, 3, 3);
+        }
+    for (let i = 0; i < 6; i++) {
+        g.fillStyle = "#c8d0ff";
+        g.fillRect(14 + Math.floor(rnd() * 36), 10 + Math.floor(rnd() * 10), 1, 1);
+    }
+    g.fillStyle = "#e9e4d4";
+    g.fillRect(31, 9, 2, 34);
+    g.fillRect(13, 24, 38, 2);
+    g.fillStyle = "#cfc8b4";
+    g.fillRect(8, 46, 48, 3); // підвіконня
+}
+// ---------- двері, ліфт ----------
+/** Двері, оббиті дерматином, з «гвоздиками» ромбом — впізнає кожен. */
+function door(g, rnd) {
+    g.fillStyle = "#3a2a20";
+    g.fillRect(0, 0, TEX, TEX);
+    g.fillStyle = "#6b2f25";
+    g.fillRect(3, 2, 58, 62);
+    noise(g, rnd, 3, 2, 58, 62, 0.15, 400);
+    g.fillStyle = "rgba(0,0,0,0.25)";
+    for (let y = 4; y < 64; y += 10)
+        for (let x = 5 + ((y / 10) % 2 ? 5 : 0); x < 60; x += 10) {
+            g.fillRect(x, y, 1, 1);
+        }
+    g.fillStyle = "#d8b45a";
+    for (let y = 4; y < 64; y += 10)
+        for (let x = 5 + ((y / 10) % 2 ? 5 : 0); x < 60; x += 10)
+            g.fillRect(x, y - 1, 1, 1);
+    g.fillStyle = "#c9a54b";
+    g.fillRect(50, 32, 6, 3); // ручка
+    g.fillStyle = "#e8e2cc";
+    g.fillRect(26, 10, 12, 7);
+    g.fillStyle = "#202020";
+    g.font = "bold 6px monospace";
+    g.fillText("47", 28, 16);
+}
+function elevator(lit) {
+    return (g, rnd) => {
+        concrete(g, rnd);
+        g.fillStyle = "#4a4d50";
+        g.fillRect(6, 10, 52, 54);
+        g.fillStyle = "#8c9196";
+        g.fillRect(9, 13, 23, 51);
+        g.fillRect(33, 13, 22, 51);
+        noise(g, rnd, 9, 13, 46, 51, 0.15, 250);
+        g.fillStyle = "#2a2c2e";
+        g.fillRect(32, 13, 1, 51);
+        g.fillStyle = "#222";
+        g.fillRect(22, 2, 20, 7);
+        g.fillStyle = lit ? "#7dff8a" : "#ff4a3a";
+        g.font = "bold 6px monospace";
+        g.fillText("ЛІФТ", 24, 8);
+        g.fillStyle = "#2b2b2b";
+        g.fillRect(59, 34, 4, 8);
+        g.fillStyle = lit ? "#7dff8a" : "#ff4a3a";
+        g.fillRect(60, 36, 2, 2);
+    };
+}
+// ---------- підлога і стеля ----------
+function floorTile(g, rnd) {
+    for (let y = 0; y < 8; y++)
+        for (let x = 0; x < 8; x++) {
+            const dark = (x + y) % 2 === 0;
+            const k = 0.9 + rnd() * 0.15;
+            g.fillStyle = dark ? `rgb(${Math.round(120 * k)},${Math.round(70 * k)},${Math.round(48 * k)})`
+                : `rgb(${Math.round(196 * k)},${Math.round(170 * k)},${Math.round(130 * k)})`;
+            g.fillRect(x * 8, y * 8, 8, 8);
+        }
+    noise(g, rnd, 0, 0, TEX, TEX, 0.2, 600);
+}
+function ceiling(g, rnd) {
+    g.fillStyle = "#c9c4b4";
+    g.fillRect(0, 0, TEX, TEX);
+    noise(g, rnd, 0, 0, TEX, TEX, 0.15, 800);
+    g.strokeStyle = "rgba(90,80,60,0.45)";
+    g.lineWidth = 1;
+    g.beginPath();
+    let x = 5, y = 20;
+    g.moveTo(x, y);
+    for (let i = 0; i < 8; i++) {
+        x += 4 + rnd() * 5;
+        y += (rnd() - 0.5) * 8;
+        g.lineTo(x, y);
+    }
+    g.stroke();
+    g.fillStyle = "rgba(120,100,60,0.18)";
+    g.beginPath();
+    g.arc(44, 46, 9, 0, Math.PI * 2);
+    g.fill();
+}
+// ---------- спрайти (прозорий фон) ----------
+function keySprite(g) {
+    g.fillStyle = "#e7b93c";
+    g.strokeStyle = "#8a6512";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.arc(22, 32, 9, 0, Math.PI * 2);
+    g.fill();
+    g.stroke();
+    g.clearRect(19, 29, 6, 6);
+    g.fillRect(30, 29, 24, 6);
+    g.strokeRect(30, 29, 24, 6);
+    g.fillRect(44, 35, 4, 7);
+    g.fillRect(50, 35, 4, 5);
+    g.fillStyle = "#fff3b0";
+    g.fillRect(33, 30, 18, 1);
+}
+function lampSprite(g) {
+    g.fillStyle = "#222";
+    g.fillRect(31, 0, 2, 30);
+    g.fillStyle = "#555";
+    g.fillRect(28, 28, 8, 6);
+    const rg = g.createRadialGradient(32, 44, 1, 32, 44, 18);
+    rg.addColorStop(0, "rgba(255,250,210,1)");
+    rg.addColorStop(0.45, "rgba(255,225,140,0.95)");
+    rg.addColorStop(0.55, "rgba(255,210,120,0.35)");
+    rg.addColorStop(1, "rgba(255,200,100,0)");
+    g.fillStyle = rg;
+    g.beginPath();
+    g.arc(32, 44, 18, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#fffbe6";
+    g.beginPath();
+    g.ellipse(32, 43, 6, 8, 0, 0, Math.PI * 2);
+    g.fill();
+}
+function ficusSprite(g, rnd) {
+    g.fillStyle = "#9a4f2a";
+    g.beginPath();
+    g.moveTo(20, 46);
+    g.lineTo(44, 46);
+    g.lineTo(40, 63);
+    g.lineTo(24, 63);
+    g.fill();
+    g.fillStyle = "#b5653a";
+    g.fillRect(18, 44, 28, 4);
+    g.strokeStyle = "#4b3a1e";
+    g.lineWidth = 2;
+    g.beginPath();
+    g.moveTo(32, 45);
+    g.lineTo(31, 14);
+    g.stroke();
+    for (let i = 0; i < 26; i++) {
+        const a = rnd() * Math.PI * 2, d = rnd() * 16;
+        const x = 32 + Math.cos(a) * d, y = 22 + Math.sin(a) * d * 0.9;
+        g.fillStyle = rnd() < 0.5 ? "#2f7a3a" : "#3f9a48";
+        g.beginPath();
+        g.ellipse(x, y, 5, 2.6, a, 0, Math.PI * 2);
+        g.fill();
+    }
+}
+function catSprite(g) {
+    g.fillStyle = "#5a5a60";
+    g.beginPath();
+    g.ellipse(32, 52, 14, 11, 0, 0, Math.PI * 2);
+    g.fill(); // тулуб
+    g.beginPath();
+    g.arc(32, 34, 9, 0, Math.PI * 2);
+    g.fill(); // голова
+    g.beginPath();
+    g.moveTo(24, 30);
+    g.lineTo(25, 20);
+    g.lineTo(30, 27);
+    g.fill(); // вуха
+    g.beginPath();
+    g.moveTo(40, 30);
+    g.lineTo(39, 20);
+    g.lineTo(34, 27);
+    g.fill();
+    g.strokeStyle = "#5a5a60";
+    g.lineWidth = 4;
+    g.lineCap = "round";
+    g.beginPath();
+    g.moveTo(45, 58);
+    g.quadraticCurveTo(56, 56, 52, 44);
+    g.stroke(); // хвіст
+    g.fillStyle = "#c8f060";
+    g.fillRect(27, 32, 3, 3);
+    g.fillRect(34, 32, 3, 3); // очі світяться
+    g.fillStyle = "#111";
+    g.fillRect(28, 32, 1, 3);
+    g.fillRect(35, 32, 1, 3);
+    g.fillStyle = "#e7a0a0";
+    g.fillRect(31, 37, 2, 1);
+}
+function buildTextures() {
+    const walls = [];
+    const wallDraw = [paintedWall, paintedWall, brick, tile, concrete, mailboxes, windowWall];
+    for (let i = 0; i <= 6; i++)
+        walls.push(make(wallDraw[i], 100 + i));
+    return {
+        walls,
+        door: make(door, 7),
+        exitLocked: make(elevator(false), 8),
+        exitOpen: make(elevator(true), 8),
+        floor: make(floorTile, 9),
+        ceiling: make(ceiling, 10),
+        sprites: {
+            key: make(keySprite, 11),
+            lamp: make(lampSprite, 12),
+            ficus: make(ficusSprite, 13),
+            cat: make(catSprite, 14),
+        },
+    };
+}
+
+// ---- renderer.ts ----
+// Renderer — бере результати Raycaster і малює кадр у пікселний буфер (Uint32Array),
+// а потім одним putImageData виводить його на canvas.
+// Усі буфери виділяються лише при зміні роздільності — у циклі кадру алокацій немає.
+
+
+
+
+/** Колір туману, у який «тонуть» далекі стіни (тьмяне світло під'їзду о 3-й ночі). */
+const FOG_R = 12, FOG_G = 10, FOG_B = 8;
+/** k у формулі яскравості 1 / (1 + d·k). */
+const SHADE_K = 0.34;
+/** Пласкі кольори для режиму без текстур підлоги/стелі. */
+const FLAT_CEIL = 0xff5a6670 >>> 0; // ABGR
+const FLAT_FLOOR = 0xff2c4a63 >>> 0;
+function shade(c, b) {
+    const ib = 1 - b;
+    const r = ((c & 255) * b + FOG_R * ib) | 0;
+    const g = (((c >> 8) & 255) * b + FOG_G * ib) | 0;
+    const bl = (((c >> 16) & 255) * b + FOG_B * ib) | 0;
+    return (0xff000000 | (bl << 16) | (g << 8) | r) >>> 0;
+}
+class Renderer {
+    canvas;
+    tex;
+    W = 0;
+    H = 0;
+    ctx;
+    image;
+    buf;
+    /** Перпендикулярна відстань до стіни в кожній колонці — щоб спрайти ховались за стінами. */
+    zBuffer = new Float32Array(0);
+    /** Куди влучив промінь кожної колонки — для віяла променів на мінімапі. */
+    hitX = new Float32Array(0);
+    hitY = new Float32Array(0);
+    colOffset = new Float32Array(0);
+    colCos = new Float32Array(0);
+    rowDist = new Float32Array(0);
+    rowShade = new Float32Array(0);
+    hit = makeRayHit();
+    lastFov = -1;
+    sortBuf = [];
+    constructor(canvas, tex) {
+        this.canvas = canvas;
+        this.tex = tex;
+        this.ctx = canvas.getContext("2d", { alpha: false });
+    }
+    resize(W, H) {
+        if (W === this.W && H === this.H)
+            return;
+        this.W = W;
+        this.H = H;
+        this.canvas.width = W;
+        this.canvas.height = H;
+        this.image = this.ctx.createImageData(W, H);
+        this.buf = new Uint32Array(this.image.data.buffer);
+        this.zBuffer = new Float32Array(W);
+        this.hitX = new Float32Array(W);
+        this.hitY = new Float32Array(W);
+        this.colOffset = new Float32Array(W);
+        this.colCos = new Float32Array(W);
+        this.rowDist = new Float32Array(H);
+        this.rowShade = new Float32Array(H);
+        this.lastFov = -1;
+    }
+    /** Відстань від ока до площини екрана в пікселях: (W/2) / tan(FOV/2). */
+    projDist(fov) {
+        return (this.W / 2) / Math.tan(fov / 2);
+    }
+    render(f) {
+        const { map, player, settings: s } = f;
+        const W = this.W, H = this.H, buf = this.buf;
+        const fov = (s.fovDeg * Math.PI) / 180;
+        const proj = this.projDist(fov);
+        const horizon = H / 2;
+        const eyeZ = f.eyeZ;
+        const px = player.x, py = player.y, pa = player.angle;
+        // Кути колонок залежать лише від FOV і ширини — перераховуємо, тільки коли вони змінились.
+        if (fov !== this.lastFov) {
+            for (let x = 0; x < W; x++) {
+                this.colOffset[x] = columnAngleOffset(x, W, fov);
+                this.colCos[x] = Math.cos(this.colOffset[x]);
+            }
+            this.lastFov = fov;
+        }
+        // Для кожного рядка екрана — на якій відстані промінь торкається підлоги/стелі.
+        // Нижче горизонту: підлога, око на висоті eyeZ. Вище: стеля, око на (1 - eyeZ) під нею.
+        for (let y = 0; y < H; y++) {
+            const dy = y + 0.5 - horizon;
+            const d = dy > 0 ? (eyeZ * proj) / dy : ((1 - eyeZ) * proj) / -dy;
+            this.rowDist[y] = d;
+            this.rowShade[y] = s.shading ? 1 / (1 + d * SHADE_K) : 1;
+        }
+        const hit = this.hit;
+        const wallTex = this.tex.walls;
+        const floorT = this.tex.floor.data, ceilT = this.tex.ceiling.data;
+        for (let x = 0; x < W; x++) {
+            const off = this.colOffset[x];
+            const rayAngle = pa + off;
+            castRay(map, px, py, rayAngle, hit);
+            this.hitX[x] = hit.hitX;
+            this.hitY[x] = hit.hitY;
+            // Без корекції беремо «сиру» евклідову відстань — і бачимо риб'яче око.
+            let perp = s.fishEyeCorrection ? hit.dist * this.colCos[x] : hit.dist;
+            if (perp < 1e-4)
+                perp = 1e-4;
+            this.zBuffer[x] = perp;
+            // Висота зрізу ∝ 1 / відстань: ближче — вище. Це і є весь «3D»-трюк.
+            const top = horizon - ((1 - eyeZ) * proj) / perp;
+            const bottom = horizon + (eyeZ * proj) / perp;
+            const yTop = Math.max(0, Math.ceil(top - 0.5));
+            const yBot = Math.min(H, Math.ceil(bottom - 0.5));
+            // --- стеля і підлога ---
+            if (s.floorCasting && s.textures) {
+                // Напрямок колонки, поділений на cos — щоб rowDist (перпендикулярна) дав точку на підлозі.
+                const fdx = Math.cos(rayAngle) / this.colCos[x];
+                const fdy = Math.sin(rayAngle) / this.colCos[x];
+                for (let y = 0; y < yTop; y++) {
+                    const d = this.rowDist[y];
+                    const wx = px + fdx * d, wy = py + fdy * d;
+                    const tx = ((wx - Math.floor(wx)) * TEX) | 0, ty = ((wy - Math.floor(wy)) * TEX) | 0;
+                    buf[y * W + x] = shade(ceilT[ty * TEX + tx], this.rowShade[y] * 0.72);
+                }
+                for (let y = yBot; y < H; y++) {
+                    const d = this.rowDist[y];
+                    const wx = px + fdx * d, wy = py + fdy * d;
+                    const tx = ((wx - Math.floor(wx)) * TEX) | 0, ty = ((wy - Math.floor(wy)) * TEX) | 0;
+                    buf[y * W + x] = shade(floorT[ty * TEX + tx], this.rowShade[y]);
+                }
+            }
+            else {
+                for (let y = 0; y < yTop; y++)
+                    buf[y * W + x] = shade(FLAT_CEIL, this.rowShade[y]);
+                for (let y = yBot; y < H; y++)
+                    buf[y * W + x] = shade(FLAT_FLOOR, this.rowShade[y]);
+            }
+            // --- стіна ---
+            let t;
+            if (hit.cell === CELL_DOOR)
+                t = this.tex.door;
+            else if (hit.cell === CELL_EXIT)
+                t = f.exitUnlocked ? this.tex.exitOpen : this.tex.exitLocked;
+            else
+                t = wallTex[hit.cell] ?? wallTex[1];
+            let b = s.shading ? 1 / (1 + perp * SHADE_K) : 1;
+            if (s.shading && hit.side === 1)
+                b *= 0.78; // горизонтальні грані темніші — кути читаються краще
+            if (!s.textures) {
+                const c = shade(t.flat, b);
+                for (let y = yTop; y < yBot; y++)
+                    buf[y * W + x] = c;
+                continue;
+            }
+            const u = Math.min(TEX - 1, (hit.wallX * TEX) | 0);
+            const step = TEX / (bottom - top);
+            let v = (yTop + 0.5 - top) * step;
+            const data = t.data;
+            for (let y = yTop; y < yBot; y++, v += step) {
+                const ty = Math.min(TEX - 1, v | 0);
+                buf[y * W + x] = shade(data[ty * TEX + u], b);
+            }
+        }
+        if (s.sprites)
+            this.drawSprites(f, proj, horizon);
+        this.ctx.putImageData(this.image, 0, 0);
+    }
+    drawSprites(f, proj, horizon) {
+        const { player, sprites, settings: s } = f;
+        const W = this.W, H = this.H, buf = this.buf;
+        const cos = Math.cos(player.angle), sin = Math.sin(player.angle);
+        // Малюємо від найдальшого до найближчого (алгоритм художника), щоб ближні перекривали дальні.
+        const list = this.sortBuf;
+        list.length = 0;
+        for (const sp of sprites) {
+            if (!sp.alive)
+                continue;
+            sp.dist2 = (sp.x - player.x) ** 2 + (sp.y - player.y) ** 2;
+            list.push(sp);
+        }
+        list.sort((a, b) => b.dist2 - a.dist2);
+        for (const sp of list) {
+            const def = SPRITE_DEFS[sp.kind];
+            const dx = sp.x - player.x, dy = sp.y - player.y;
+            // Переводимо в систему камери: depth — вперед, right — праворуч.
+            const depth = dx * cos + dy * sin;
+            if (depth < 0.15)
+                continue; // позаду або впритул
+            const right = -dx * sin + dy * cos;
+            const screenX = W / 2 + (right / depth) * proj;
+            const size = (def.scale * proj) / depth;
+            const bob = sp.kind === "key" ? Math.sin(f.time * 3 + sp.phase) * 0.04 : 0;
+            const zBot = def.zBottom + bob, zTop = zBot + def.scale;
+            const top = horizon - ((zTop - f.eyeZ) * proj) / depth;
+            const bottom = horizon + ((f.eyeZ - zBot) * proj) / depth;
+            const left = screenX - size / 2;
+            const x0 = Math.max(0, Math.ceil(left - 0.5)), x1 = Math.min(W, Math.ceil(left + size - 0.5));
+            const y0 = Math.max(0, Math.ceil(top - 0.5)), y1 = Math.min(H, Math.ceil(bottom - 0.5));
+            if (x0 >= x1 || y0 >= y1)
+                continue;
+            const b = def.emissive || !s.shading ? 1 : 1 / (1 + depth * SHADE_K);
+            const data = this.tex.sprites[sp.kind].data;
+            const vStep = TEX / (bottom - top);
+            for (let x = x0; x < x1; x++) {
+                if (depth >= this.zBuffer[x])
+                    continue; // стіна ближче — спрайт за нею
+                const u = Math.min(TEX - 1, (((x + 0.5 - left) / size) * TEX) | 0);
+                let v = (y0 + 0.5 - top) * vStep;
+                for (let y = y0; y < y1; y++, v += vStep) {
+                    const c = data[Math.min(TEX - 1, v | 0) * TEX + u];
+                    const a = c >>> 24;
+                    if (a < 40)
+                        continue; // прозорий піксель
+                    const sc = b === 1 ? c : shade(c, b);
+                    if (a > 220)
+                        buf[y * W + x] = sc | 0xff000000;
+                    else {
+                        // Напівпрозорі краї (ореол лампи) — змішуємо з тим, що вже намальовано.
+                        const k = a / 255, ik = 1 - k, d = buf[y * W + x];
+                        const r = ((sc & 255) * k + (d & 255) * ik) | 0;
+                        const g = (((sc >> 8) & 255) * k + ((d >> 8) & 255) * ik) | 0;
+                        const bl = (((sc >> 16) & 255) * k + ((d >> 16) & 255) * ik) | 0;
+                        buf[y * W + x] = (0xff000000 | (bl << 16) | (g << 8) | r) >>> 0;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---- minimap.ts ----
+// Minimap — вигляд згори: стіни, двері, ключі, гравець і віяло променів.
+
+const WALL_COLORS = ["", "#2f6f62", "#8e3e2c", "#b9c4c4", "#77746e", "#4f6580", "#3a4d74"];
+class Minimap {
+    canvas;
+    ctx;
+    constructor(canvas) {
+        this.canvas = canvas;
+        this.ctx = canvas.getContext("2d");
+    }
+    draw(map, player, sprites, hitX, hitY, showRays, exitUnlocked) {
+        const c = this.canvas, g = this.ctx;
+        // Висота canvas під пропорції мапи — без порожніх смуг.
+        const wantH = Math.round(c.width * Math.min(1.4, map.height / map.width));
+        if (c.height !== wantH)
+            c.height = wantH;
+        // Масштаб: уся мапа влазить у canvas.
+        const cell = Math.min(c.width / map.width, c.height / map.height);
+        const ox = (c.width - cell * map.width) / 2, oy = (c.height - cell * map.height) / 2;
+        g.fillStyle = "#0b0a09";
+        g.fillRect(0, 0, c.width, c.height);
+        for (let y = 0; y < map.height; y++)
+            for (let x = 0; x < map.width; x++) {
+                const t = map.get(x, y);
+                if (t === CELL_EMPTY) {
+                    g.fillStyle = "#24211d";
+                }
+                else if (t === CELL_DOOR) {
+                    const open = map.doorOpen[y * map.width + x];
+                    g.fillStyle = "#24211d";
+                    g.fillRect(ox + x * cell, oy + y * cell, cell, cell);
+                    g.fillStyle = "#b0553f";
+                    g.fillRect(ox + (x + open) * cell, oy + y * cell, cell * (1 - open), cell);
+                    continue;
+                }
+                else if (t === CELL_EXIT)
+                    g.fillStyle = exitUnlocked ? "#5fdc6c" : "#d9473a";
+                else
+                    g.fillStyle = WALL_COLORS[t] ?? "#777";
+                g.fillRect(ox + x * cell, oy + y * cell, cell, cell);
+            }
+        // тонка сітка
+        g.strokeStyle = "rgba(0,0,0,0.35)";
+        g.lineWidth = 1;
+        g.beginPath();
+        for (let x = 0; x <= map.width; x++) {
+            g.moveTo(ox + x * cell, oy);
+            g.lineTo(ox + x * cell, oy + map.height * cell);
+        }
+        for (let y = 0; y <= map.height; y++) {
+            g.moveTo(ox, oy + y * cell);
+            g.lineTo(ox + map.width * cell, oy + y * cell);
+        }
+        g.stroke();
+        const sx = ox + player.x * cell, sy = oy + player.y * cell;
+        if (showRays && hitX.length) {
+            // Віяло: кожен n-й промінь, щоб не залити все суцільно.
+            g.strokeStyle = "rgba(255, 226, 120, 0.22)";
+            g.beginPath();
+            const every = Math.max(1, Math.floor(hitX.length / 80));
+            for (let i = 0; i < hitX.length; i += every) {
+                g.moveTo(sx, sy);
+                g.lineTo(ox + hitX[i] * cell, oy + hitY[i] * cell);
+            }
+            g.moveTo(sx, sy);
+            g.lineTo(ox + hitX[hitX.length - 1] * cell, oy + hitY[hitY.length - 1] * cell);
+            g.stroke();
+        }
+        for (const s of sprites) {
+            if (!s.alive)
+                continue;
+            g.fillStyle = s.kind === "key" ? "#f2c440" : s.kind === "lamp" ? "#fff2b0" : s.kind === "cat" ? "#b8b8c0" : "#3f9a48";
+            const r = s.kind === "key" ? Math.max(2, cell * 0.2) : Math.max(1.5, cell * 0.14);
+            g.beginPath();
+            g.arc(ox + s.x * cell, oy + s.y * cell, r, 0, Math.PI * 2);
+            g.fill();
+        }
+        // гравець + лінія погляду
+        g.fillStyle = "#ff5040";
+        g.beginPath();
+        g.arc(sx, sy, Math.max(3, cell * 0.25), 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = "#ff5040";
+        g.lineWidth = 2;
+        g.beginPath();
+        g.moveTo(sx, sy);
+        g.lineTo(sx + Math.cos(player.angle) * cell * 0.9, sy + Math.sin(player.angle) * cell * 0.9);
+        g.stroke();
+    }
+}
+
+// ---- input.ts ----
+// InputHandler — стан клавіш і миші. Беремо e.code (фізична клавіша), а не e.key,
+// тож W A S D працюють і в українській розкладці (там це Ц Ф І В).
+class InputHandler {
+    down = new Set();
+    pressed = [];
+    mouseDX = 0;
+    pointerLocked = false;
+    constructor(target) {
+        window.addEventListener("keydown", (e) => {
+            if (isTyping(e))
+                return;
+            if (!this.down.has(e.code))
+                this.pressed.push(e.code);
+            this.down.add(e.code);
+            if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "Tab"].includes(e.code))
+                e.preventDefault();
+        });
+        window.addEventListener("keyup", (e) => this.down.delete(e.code));
+        window.addEventListener("blur", () => this.down.clear()); // не «залипати», коли вкладка втратила фокус
+        target.addEventListener("click", () => {
+            try {
+                void target.requestPointerLock?.();
+            }
+            catch { /* у деяких iframe заборонено */ }
+        });
+        document.addEventListener("pointerlockchange", () => {
+            this.pointerLocked = document.pointerLockElement === target;
+        });
+        document.addEventListener("mousemove", (e) => {
+            if (this.pointerLocked)
+                this.mouseDX += e.movementX;
+        });
+    }
+    isDown(code) { return this.down.has(code); }
+    /** Клавіші, натиснуті з минулого кадру (для одноразових дій: E, F, M…). */
+    takePressed() {
+        return this.pressed.splice(0, this.pressed.length);
+    }
+    takeMouseDX() {
+        const d = this.mouseDX;
+        this.mouseDX = 0;
+        return d;
+    }
+    intent(classic) {
+        const k = (c) => (this.down.has(c) ? 1 : 0);
+        const forward = k("KeyW") + k("ArrowUp") - k("KeyS") - k("ArrowDown");
+        let turn = k("ArrowRight") - k("ArrowLeft");
+        let strafe;
+        // Класика (Basic): A/D повертають, Q/E — стрейф. Сучасно: A/D — стрейф, поворот мишею/стрілками, E — «дія».
+        if (classic) {
+            turn += k("KeyD") - k("KeyA");
+            strafe = k("KeyE") - k("KeyQ");
+        }
+        else
+            strafe = k("KeyD") - k("KeyA");
+        return { forward, strafe, turn, run: this.down.has("ShiftLeft") || this.down.has("ShiftRight") };
+    }
+}
+function isTyping(e) {
+    const t = e.target;
+    return !!t && (t.tagName === "TEXTAREA" || (t.tagName === "INPUT" && t.type === "text"));
+}
+
+// ---- audio.ts ----
+// Звук — окремий тонкий шар поверх рушія. Усе синтезовано Web Audio: жодних аудіофайлів.
+// Гул ламп денного світла + кроки по плитці + скрип дверей + дзвінок ліфта.
+class SoundFX {
+    ctx = null;
+    master = null;
+    noiseBuf = null;
+    stepTimer = 0;
+    stepLeft = false;
+    enabled = true;
+    /** AudioContext можна створити лише після жесту користувача (клік/клавіша). */
+    unlock() {
+        if (this.ctx) {
+            void this.ctx.resume();
+            return;
+        }
+        try {
+            const ctx = new AudioContext();
+            this.ctx = ctx;
+            this.master = ctx.createGain();
+            this.master.gain.value = this.enabled ? 0.6 : 0;
+            this.master.connect(ctx.destination);
+            const len = ctx.sampleRate * 0.5;
+            this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
+            const d = this.noiseBuf.getChannelData(0);
+            for (let i = 0; i < len; i++)
+                d[i] = Math.random() * 2 - 1;
+            this.startHum();
+        }
+        catch {
+            this.ctx = null;
+        }
+    }
+    setEnabled(on) {
+        this.enabled = on;
+        if (this.master && this.ctx)
+            this.master.gain.setTargetAtTime(on ? 0.6 : 0, this.ctx.currentTime, 0.05);
+    }
+    startHum() {
+        const ctx = this.ctx, out = this.master;
+        // 100 Гц (подвоєна частота мережі 50 Гц) + гармоніка — так дзижчить старий дросель.
+        const g = ctx.createGain();
+        g.gain.value = 0.025;
+        const lp = ctx.createBiquadFilter();
+        lp.type = "lowpass";
+        lp.frequency.value = 420;
+        for (const [f, type] of [[100, "sawtooth"], [200, "sine"]]) {
+            const o = ctx.createOscillator();
+            o.type = type;
+            o.frequency.value = f;
+            o.connect(lp);
+            o.start();
+        }
+        // Повільне «пульсування» гучності.
+        const lfo = ctx.createOscillator();
+        lfo.frequency.value = 0.3;
+        const lfoGain = ctx.createGain();
+        lfoGain.gain.value = 0.008;
+        lfo.connect(lfoGain).connect(g.gain);
+        lfo.start();
+        lp.connect(g).connect(out);
+    }
+    burst(freq, q, dur, vol, sweepTo) {
+        if (!this.ctx || !this.noiseBuf || !this.enabled)
+            return;
+        const ctx = this.ctx, t = ctx.currentTime;
+        const src = ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        const bp = ctx.createBiquadFilter();
+        bp.type = "bandpass";
+        bp.frequency.setValueAtTime(freq, t);
+        bp.Q.value = q;
+        if (sweepTo)
+            bp.frequency.exponentialRampToValueAtTime(sweepTo, t + dur);
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(vol, t);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        src.connect(bp).connect(g).connect(this.master);
+        src.start(t, Math.random() * 0.3, dur + 0.05);
+    }
+    tone(freq, dur, vol, delay = 0) {
+        if (!this.ctx || !this.enabled)
+            return;
+        const ctx = this.ctx, t = ctx.currentTime + delay;
+        const o = ctx.createOscillator();
+        o.type = "sine";
+        o.frequency.value = freq;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+        o.connect(g).connect(this.master);
+        o.start(t);
+        o.stop(t + dur + 0.05);
+    }
+    /** Викликаємо щокадру: крок звучить через рівні проміжки пройденої відстані, а не кадрів. */
+    footsteps(moved) {
+        if (moved <= 0) {
+            this.stepTimer = Math.min(this.stepTimer, 0.35);
+            return;
+        }
+        this.stepTimer += moved;
+        if (this.stepTimer >= 0.7) {
+            this.stepTimer = 0;
+            this.stepLeft = !this.stepLeft;
+            this.burst(this.stepLeft ? 900 : 1100, 1.2, 0.09, 0.35);
+        }
+    }
+    door() { this.burst(500, 6, 0.6, 0.25, 220); }
+    key() { this.tone(880, 0.15, 0.2); this.tone(1320, 0.3, 0.18, 0.09); }
+    denied() { this.tone(160, 0.25, 0.2); }
+    elevator() { this.tone(660, 0.6, 0.25); this.tone(520, 0.9, 0.2, 0.35); }
+}
+
+// ---- levels.generated.ts ----
+// Згенеровано scripts/build.mjs з maps/*.txt — не редагуйте вручну.
+const BUILTIN_LEVELS = [
+    {
+        "file": "e1m1.txt",
+        "text": "name: 1. Під'їзд, перший поверх\n; Легенда: 1-6 стіни (1 фарба, 2 цегла, 3 кахель, 4 бетон, 5 поштові скриньки, 6 вікно)\n; D двері (E — відчинити), X ліфт-вихід, ^ > v < старт гравця і напрямок погляду\n; k ключ, l лампочка, f фікус, c кіт, . порожньо\n111111111111111111\n1k..3.....l......1\n1...D.....33333..1\n1...3.....3...3..1\n11111..c..3.k.D..1\n5.........3...3..1\n5..f......33333..1\n5....l...........X\n5..............f.1\n6....11D11.......1\n1^...1..k1.......1\n111111111111111111\n"
+    },
+    {
+        "file": "e1m2.txt",
+        "text": "name: 2. Дев'ятий поверх\n; Цегляний коридор, троє дверей у квартири, ключі розкидані по кімнатах.\n2222222222222222222222\n2v.....2.....2.....k.2\n2......D.....2.......2\n2..f...2.....2222D2222\n22222222.....2.......2\n6............D...c...2\n2....l.......2.......2\n2.....2222222222222..2\n2.....2k.....l.....2.2\n2.....D......2.....D.2\n2.....2......2..f..2.2\n2.....222D2222.....2.2\n2k......l..........2.X\n2222222222222222222222\n"
+    },
+    {
+        "file": "e1m3.txt",
+        "text": "name: 3. Підвал\n; Бетонний лабіринт. Чотири ключі. Ліфт — у правому нижньому куті.\n44444444444444444444\n4>....4.....4.....k4\n4.44..4..l..4..44..4\n4.4k..D.....D..4...4\n4.4444444.4444.4.444\n4......l.....4.4...4\n444444.444.4.4.444.4\n4c...4...4.4.....4.4\n4.4..4.4.4.44444.4.4\n4.4....4...4k..4...4\n4.44444444.4...4.4D4\n4.......l..4...D.4.4\n4k.........44444.4.X\n44444444444444444444\n"
+    }
+];
+
+// ---- main.ts ----
+// main — склеює модулі: ігровий цикл, стан рівня, HUD і панель налаштувань.
+
+
+
+
+
+
+
+
+
+
+const $ = (id) => document.getElementById(id);
+class Game {
+    settings = defaultSettings();
+    renderer;
+    minimap;
+    input;
+    sound = new SoundFX();
+    level;
+    totalTime = 0;
+    running = false;
+    won = false;
+    last = 0;
+    bobPhase = 0;
+    fps = 60;
+    hudTimer = 0;
+    toastTimer = 0;
+    constructor() {
+        const screen = $("screen");
+        this.renderer = new Renderer(screen, buildTextures());
+        this.minimap = new Minimap($("minimap"));
+        this.input = new InputHandler(screen);
+        this.loadLevel(0);
+        this.bindUI();
+        this.renderer.resize(this.settings.width, this.settings.height);
+        requestAnimationFrame((t) => this.frame(t));
+    }
+    // ---------- рівні ----------
+    loadLevel(index, customText) {
+        const source = customText ?? BUILTIN_LEVELS[index].text;
+        const map = GameMap.parse(source, customText ? "Власна мапа" : `Рівень ${index + 1}`);
+        const sprites = spawnSprites(map.sprites);
+        const blockers = sprites
+            .filter((s) => SPRITE_DEFS[s.kind].blockRadius > 0)
+            .map((s) => ({ x: s.x, y: s.y, r: SPRITE_DEFS[s.kind].blockRadius, active: true }));
+        this.level = {
+            index: customText ? -1 : index, source, map, sprites, blockers,
+            player: new Player(map.startX, map.startY, map.startAngle), keys: 0, time: 0,
+        };
+        this.won = false;
+        $("win").hidden = true;
+        $("mapText").value = source;
+        $("levelSelect").value = String(this.level.index);
+        this.toast(map.name + (map.keyCount ? ` — знайди ключі (${map.keyCount}) і доїдь ліфтом` : ""));
+    }
+    nextLevel() {
+        const i = this.level.index;
+        if (i >= 0 && i + 1 < BUILTIN_LEVELS.length) {
+            this.loadLevel(i + 1);
+        }
+        else {
+            this.won = true;
+            $("winTime").textContent = fmtTime(i >= 0 ? this.totalTime : this.level.time);
+            $("win").hidden = false;
+            if (document.pointerLockElement)
+                document.exitPointerLock();
+        }
+    }
+    get exitUnlocked() {
+        return this.level.keys >= this.level.map.keyCount;
+    }
+    // ---------- дія «E»: двері та ліфт ----------
+    use() {
+        const { map, player } = this.level;
+        const cos = Math.cos(player.angle), sin = Math.sin(player.angle);
+        for (let d = 0.2; d <= 1.6; d += 0.05) {
+            const cx = Math.floor(player.x + cos * d), cy = Math.floor(player.y + sin * d);
+            const cell = map.get(cx, cy);
+            if (cell === CELL_EMPTY)
+                continue;
+            if (cell === CELL_DOOR) {
+                const i = cy * map.width + cx;
+                const opening = map.doorTarget[i] < 0.5;
+                if (!opening && player.overlapsCell(cx, cy)) {
+                    this.toast("Відійди з порога, щоб зачинити двері");
+                    return;
+                }
+                map.doorTarget[i] = opening ? 1 : 0;
+                this.sound.door();
+                return;
+            }
+            if (cell === CELL_EXIT) {
+                if (this.exitUnlocked) {
+                    this.sound.elevator();
+                    this.nextLevel();
+                }
+                else {
+                    this.sound.denied();
+                    this.toast(`Ліфт не їде без ключів: ${this.level.keys} з ${map.keyCount}`);
+                }
+                return;
+            }
+            return; // звичайна стіна
+        }
+    }
+    // ---------- кадр ----------
+    frame(t) {
+        // Delta time: рух залежить від реального часу, а не від кількості кадрів.
+        const dt = Math.min(0.05, (t - this.last) / 1000 || 0);
+        this.last = t;
+        if (dt > 0)
+            this.fps += (1 / dt - this.fps) * 0.05;
+        const s = this.settings;
+        const L = this.level;
+        for (const code of this.input.takePressed())
+            this.hotkey(code);
+        if (this.running && !this.won) {
+            L.player.moveSpeed = s.moveSpeed;
+            L.player.rotate(this.input.takeMouseDX() * s.mouseSensitivity);
+            L.player.update(dt, this.input.intent(s.classicControls), L.map, L.blockers);
+            L.map.updateDoors(dt);
+            L.time += dt;
+            this.totalTime += dt;
+            this.pickups();
+            this.sound.footsteps(L.player.lastMoved);
+            this.bobPhase += L.player.lastMoved * 9;
+        }
+        else
+            this.input.takeMouseDX();
+        const eyeZ = 0.5 + (s.headBob ? Math.sin(this.bobPhase) * 0.012 : 0);
+        this.renderer.resize(s.width, s.height);
+        this.renderer.render({
+            map: L.map, player: L.player, sprites: L.sprites, settings: s, eyeZ,
+            exitUnlocked: this.exitUnlocked, time: t / 1000,
+        });
+        this.minimap.draw(L.map, L.player, L.sprites, this.renderer.hitX, this.renderer.hitY, s.minimapRays, this.exitUnlocked);
+        this.hudTimer -= dt;
+        if (this.hudTimer <= 0) {
+            this.updateHUD();
+            this.hudTimer = 0.1;
+        }
+        if (this.toastTimer > 0) {
+            this.toastTimer -= dt;
+            if (this.toastTimer <= 0)
+                $("toast").classList.remove("show");
+        }
+        requestAnimationFrame((tt) => this.frame(tt));
+    }
+    pickups() {
+        const L = this.level;
+        for (const sp of L.sprites) {
+            if (sp.kind !== "key" || !sp.alive)
+                continue;
+            if ((sp.x - L.player.x) ** 2 + (sp.y - L.player.y) ** 2 < 0.45 * 0.45) {
+                sp.alive = false;
+                L.keys++;
+                this.sound.key();
+                this.toast(this.exitUnlocked ? "Усі ключі є — до ліфта!" : `Ключ ${L.keys} з ${L.map.keyCount}`);
+            }
+        }
+    }
+    hotkey(code) {
+        const s = this.settings;
+        switch (code) {
+            case "KeyE":
+                if (!s.classicControls)
+                    this.use();
+                break;
+            case "Space":
+            case "Enter":
+                this.use();
+                break;
+            case "KeyF":
+                s.fishEyeCorrection = !s.fishEyeCorrection;
+                this.toast(s.fishEyeCorrection ? "Корекцію риб'ячого ока увімкнено" : "Риб'яче око: корекцію вимкнено");
+                break;
+            case "KeyT":
+                s.textures = !s.textures;
+                break;
+            case "KeyG":
+                s.floorCasting = !s.floorCasting;
+                break;
+            case "KeyH":
+                s.shading = !s.shading;
+                break;
+            case "KeyM":
+                s.minimapRays = !s.minimapRays;
+                break;
+            case "KeyR":
+                this.loadLevel(Math.max(0, this.level.index), this.level.index < 0 ? this.level.source : undefined);
+                break;
+            default: return;
+        }
+        this.syncControls();
+    }
+    // ---------- HUD і панель ----------
+    toast(msg) {
+        const el = $("toast");
+        el.textContent = msg;
+        el.classList.add("show");
+        this.toastTimer = 3;
+    }
+    updateHUD() {
+        const L = this.level;
+        $("hudLevel").textContent = L.map.name;
+        $("hudKeys").textContent = `🔑 ${L.keys}/${L.map.keyCount}`;
+        $("hudTime").textContent = fmtTime(L.time);
+        $("hudFps").textContent = `${Math.round(this.fps)} FPS · ${this.settings.width} променів`;
+    }
+    syncControls() {
+        const s = this.settings;
+        for (const id of ["fishEyeCorrection", "shading", "textures", "floorCasting", "sprites", "headBob",
+            "minimapRays", "classicControls", "sound"]) {
+            $(id).checked = s[id];
+        }
+        $("fov").value = String(s.fovDeg);
+        $("fovVal").textContent = `${s.fovDeg}°`;
+        $("speed").value = String(s.moveSpeed);
+        $("speedVal").textContent = s.moveSpeed.toFixed(1);
+        $("resolution").value = `${s.width}x${s.height}`;
+        $("controlsHint").innerHTML = s.classicControls
+            ? "<b>W/S</b> вперед/назад · <b>A/D</b> поворот · <b>Q/E</b> стрейф · <b>Пробіл</b> двері/ліфт"
+            : "<b>W/S</b> вперед/назад · <b>A/D</b> стрейф · <b>миша/←→</b> поворот · <b>E</b> двері/ліфт";
+        this.sound.setEnabled(s.sound);
+    }
+    bindUI() {
+        const s = this.settings;
+        const res = $("resolution");
+        for (const [w, h] of RESOLUTIONS)
+            res.add(new Option(`${w}×${h}`, `${w}x${h}`));
+        res.onchange = () => { const [w, h] = res.value.split("x").map(Number); s.width = w; s.height = h; res.blur(); };
+        const fov = $("fov");
+        fov.min = String(FOV_MIN);
+        fov.max = String(FOV_MAX);
+        fov.oninput = () => { s.fovDeg = Number(fov.value); this.syncControls(); };
+        const speed = $("speed");
+        speed.oninput = () => { s.moveSpeed = Number(speed.value); this.syncControls(); };
+        for (const id of ["fishEyeCorrection", "shading", "textures", "floorCasting", "sprites", "headBob",
+            "minimapRays", "classicControls", "sound"]) {
+            const el = $(id);
+            el.onchange = () => { s[id] = el.checked; this.syncControls(); el.blur(); };
+        }
+        const sel = $("levelSelect");
+        BUILTIN_LEVELS.forEach((lv, i) => sel.add(new Option(GameMap.parse(lv.text).name, String(i))));
+        sel.add(new Option("Власна мапа", "-1"));
+        sel.onchange = () => {
+            const i = Number(sel.value);
+            if (i >= 0) {
+                this.totalTime = 0;
+                this.loadLevel(i);
+            }
+            sel.blur();
+        };
+        const err = $("mapError");
+        const runCustom = (text) => {
+            try {
+                this.loadLevel(-1, text);
+                err.textContent = "";
+                this.start();
+            }
+            catch (e) {
+                err.textContent = e instanceof MapError ? e.message : String(e);
+            }
+        };
+        $("runMap").onclick = () => runCustom($("mapText").value);
+        $("mapFile").onchange = async (e) => {
+            const f = e.target.files?.[0];
+            if (f)
+                runCustom(await f.text());
+        };
+        $("downloadMap").onclick = () => {
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(new Blob([$("mapText").value], { type: "text/plain" }));
+            a.download = "map.txt";
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        };
+        $("startBtn").onclick = () => this.start();
+        $("screen").addEventListener("click", () => this.start());
+        $("againBtn").onclick = () => { this.totalTime = 0; this.loadLevel(0); this.start(); };
+        this.syncControls();
+    }
+    start() {
+        this.running = true;
+        $("start").hidden = true;
+        this.sound.unlock();
+    }
+}
+function fmtTime(sec) {
+    const m = Math.floor(sec / 60), ss = Math.floor(sec % 60);
+    return `${m}:${String(ss).padStart(2, "0")}`;
+}
+// Відкрито для автотестів і дебагу з консолі: window.game.
+window.game = new Game();
+
+
+})();
+</script>
+</body>
+</html>
