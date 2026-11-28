@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Хрущовка, 3:00 — рушій ray casting</title>
+<style>
+  :root {
+    --bg: #0e0d0b; --panel: #171512; --line: #2c2823; --text: #e9e2d0; --muted: #9b927f;
+    --accent: #e8b13c; --green: #2f6f62;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 ui-monospace, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, monospace; }
+  header { display: flex; align-items: baseline; gap: 14px; padding: 12px 18px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 18px; letter-spacing: .02em; }
+  header h1 span { color: var(--accent); }
+  header p { margin: 0; color: var(--muted); font-size: 12px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 330px; gap: 16px; padding: 16px 18px; max-width: 1400px; margin: 0 auto; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+
+  .view { position: relative; background: #000; border: 1px solid var(--line); aspect-ratio: 16 / 10; overflow: hidden; }
+  #screen { width: 100%; height: 100%; display: block; image-rendering: pixelated; cursor: crosshair; }
+  .hud { position: absolute; left: 0; right: 0; top: 0; display: flex; justify-content: space-between; gap: 10px;
+    padding: 8px 12px; pointer-events: none; font-size: 13px; text-shadow: 0 1px 2px #000, 0 0 6px #000; }
+  .hud .right { text-align: right; }
+  #hudFps { color: var(--muted); font-size: 11px; }
+  #hudKeys { color: var(--accent); font-weight: 700; }
+  #toast { position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%) translateY(8px); opacity: 0;
+    background: rgba(10,9,8,.82); border: 1px solid var(--line); padding: 6px 12px; transition: .25s; pointer-events: none;
+    white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; }
+  #toast.show { opacity: 1; transform: translateX(-50%); }
+  .overlay { position: absolute; inset: 0; display: grid; place-items: center; text-align: center;
+    background: radial-gradient(ellipse at center, rgba(14,13,11,.55), rgba(14,13,11,.92)); }
+  .overlay[hidden] { display: none; }
+  .overlay h2 { margin: 0 0 6px; font-size: 26px; }
+  .overlay p { margin: 4px 0; color: var(--muted); }
+  button { font: inherit; background: var(--accent); color: #1a1408; border: 0; padding: 8px 16px; cursor: pointer; font-weight: 700; }
+  button.ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 400; padding: 5px 10px; }
+  button:hover { filter: brightness(1.1); }
+
+  aside { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+  .card { background: var(--panel); border: 1px solid var(--line); padding: 10px 12px; }
+  .card h3 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); font-weight: 600; }
+  #minimap { width: 100%; height: auto; display: block; }
+  label { display: flex; align-items: center; gap: 8px; margin: 3px 0; cursor: pointer; }
+  label.row { justify-content: space-between; }
+  input[type=range] { width: 130px; accent-color: var(--accent); }
+  input[type=checkbox] { accent-color: var(--accent); }
+  select, textarea { font: inherit; background: #0b0a09; color: var(--text); border: 1px solid var(--line); width: 100%; padding: 4px; }
+  textarea { height: 170px; font-size: 11px; line-height: 1.15; resize: vertical; white-space: pre; }
+  .small { font-size: 11px; color: var(--muted); }
+  #mapError { color: #ff7b6b; font-size: 12px; min-height: 1em; }
+  .btns { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; align-items: center; }
+  kbd { border: 1px solid var(--line); padding: 0 4px; font-size: 11px; }
+  #controlsHint b { color: var(--accent); font-weight: 600; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Хрущовка, <span>3:00</span></h1>
+  <p>Рушій ray casting у стилі Wolfenstein 3D · TypeScript + canvas · жодних 3D-бібліотек: лише 2D-мапа і по одному променю на колонку екрана</p>
+</header>
+<main>
+  <section>
+    <div class="view">
+      <canvas id="screen" width="480" height="300"></canvas>
+      <div class="hud">
+        <div><div id="hudLevel"></div><div id="hudKeys"></div></div>
+        <div class="right"><div id="hudTime">0:00</div><div id="hudFps"></div></div>
+      </div>
+      <div id="toast"></div>
+      <div class="overlay" id="start">
+        <div>
+          <h2>Третя ночі. Ліфт не працює без ключів.</h2>
+          <p>Збери всі ключі на поверсі й доїдь ліфтом до наступного рівня.</p>
+          <p class="small" style="margin:10px 0 14px">Клік по екрану захоплює мишу (Esc — відпустити)</p>
+          <button id="startBtn">Увійти в під'їзд</button>
+        </div>
+      </div>
+      <div class="overlay" id="win" hidden>
+        <div>
+          <h2>Ти вдома 🏠</h2>
+          <p>Час: <b id="winTime"></b></p>
+          <p style="margin-top:14px"><button id="againBtn">Ще раз</button></p>
+        </div>
+      </div>
+    </div>
+    <p class="small" id="controlsHint" style="margin:8px 2px"></p>
+    <p class="small" style="margin:0 2px">
+      <kbd>Shift</kbd> біг · <kbd>F</kbd> риб'яче око · <kbd>T</kbd> текстури · <kbd>G</kbd> підлога/стеля ·
+      <kbd>H</kbd> затемнення · <kbd>M</kbd> промені на мапі · <kbd>R</kbd> рестарт рівня
+    </p>
+  </section>
+
+  <aside>
+    <div class="card">
+      <h3>Мінімапа</h3>
+      <canvas id="minimap" width="300" height="300"></canvas>
+    </div>
+    <div class="card">
+      <h3>Налаштування</h3>
+      <label class="row">Роздільність <select id="resolution" style="width:auto"></select></label>
+      <label class="row">Поле зору <span><input type="range" id="fov" step="1"> <span id="fovVal"></span></span></label>
+      <label class="row">Швидкість <span><input type="range" id="speed" min="1" max="5" step="0.1"> <span id="speedVal"></span></span></label>
+      <label><input type="checkbox" id="fishEyeCorrection"> Корекція риб'ячого ока</label>
+      <label><input type="checkbox" id="shading"> Затемнення з відстанню</label>
+      <label><input type="checkbox" id="textures"> Текстури стін</label>
+      <label><input type="checkbox" id="floorCasting"> Текстури підлоги й стелі</label>
+      <label><input type="checkbox" id="sprites"> Спрайти</label>
+      <label><input type="checkbox" id="headBob"> Похитування камери</label>
+      <label><input type="checkbox" id="minimapRays"> Промені на мінімапі</label>
+      <label><input type="checkbox" id="classicControls"> Класичне керування (A/D — поворот)</label>
+      <label><input type="checkbox" id="sound"> Звук</label>
+    </div>
+    <div class="card">
+      <h3>Рівні та мапи</h3>
+      <select id="levelSelect"></select>
+      <p class="small" style="margin:8px 0 4px">Текст поточної мапи — правте й запускайте:</p>
+      <textarea id="mapText" spellcheck="false"></textarea>
+      <div id="mapError"></div>
+      <div class="btns">
+        <button class="ghost" id="runMap">▶ Запустити</button>
+        <label class="ghost" style="border:1px solid var(--line);padding:5px 10px;margin:0">
+          Файл .txt<input type="file" id="mapFile" accept=".txt,text/plain" hidden></label>
+        <button class="ghost" id="downloadMap">⤓ Зберегти</button>
+      </div>
+      <p class="small" style="margin:8px 0 0">
+        <b>1</b> фарба · <b>2</b> цегла · <b>3</b> кахель · <b>4</b> бетон · <b>5</b> скриньки · <b>6</b> вікно ·
+        <b>D</b> двері · <b>X</b> ліфт · <b>^ &gt; v &lt;</b> старт · <b>k</b> ключ · <b>l</b> лампа · <b>f</b> фікус · <b>c</b> кіт
+      </p>
+    </div>
+  </aside>
+</main>
+<script type="module" src="build/js/main.js"></script>
+</body>
+</html>

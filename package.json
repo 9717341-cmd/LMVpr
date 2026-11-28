@@ -1,0 +1,15 @@
+{
+  "name": "ray-casting-engine",
+  "version": "1.0.0",
+  "description": "Wolfenstein-style ray casting engine in TypeScript + canvas: «Хрущовка, 3:00»",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/build.mjs && node --test test/*.test.mjs",
+    "serve": "npx serve ."
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0"
+  }
+}
